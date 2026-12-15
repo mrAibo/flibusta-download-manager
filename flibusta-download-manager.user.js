@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Flibusta Download Manager
 // @namespace    http://tampermonkey.net/
-// @version      2.5.8
+// @version      2.5.9
 // @description  Batch books with original server filenames by default; optional readable names, remembered folder, retry and resume.
 // @author       Flibusta multidownload contributors; revised edition
 // @license      GPL-3.0-or-later
@@ -49,7 +49,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.5.8';
+  const VERSION = '2.5.9';
   const SETTINGS_KEY = 'fdm2:settings';
   const COLLAPSED_KEY = 'fdm2:collapsed';
   const FOLDER_DB = 'FlibustaDownloadManager';
@@ -117,6 +117,7 @@
   const title = main.querySelector('h1') || main.querySelector('h2');
   const initialForm = isBook || isStat ? null : getBookForm(main, isAuthor);
   const statRows = isStat ? decorateStatRows() : [];
+  if (initialForm && (isAuthor || isSeries)) { injectRowStyle(); decorateBookLines(initialForm); }
 
   const PAGE_KEY = 'fdm2:job:' + locationURL.origin + locationURL.pathname + locationURL.search;
   const FOLDER_INFO_KEY = 'fdm2:folder:' + locationURL.origin;
@@ -182,7 +183,8 @@
     bookInfoCache: new Map(), // id -> промис BookInfo: повторы и параллельные клики не бьют по хранилищу и сети
     selectedMode: isBook ? 'all' : 'checked',
     bookCount: 0,
-    doneTimes: [] // моменты завершения последних книг — для оценки «осталось»
+    doneTimes: [], // моменты завершения последних книг — для оценки «осталось»
+    newIds: [] // id книг, которых не было при прошлом визите на эту страницу
   };
   let ui;
   window.addEventListener?.('pagehide', () => flushHistory());
@@ -190,6 +192,7 @@
   runtime.bookBoxes = checkboxEntries();
   runtime.bookCount = pageBooks().length;
   showDoneMarks();
+  runtime.newIds = isAuthor || isSeries ? markNewBooks() : [];
   attachNativeSelectAll();
   attachBookSelectionListener();
   render();
@@ -339,6 +342,37 @@
     }
   }
 
+  /** Книги, которых не было при прошлом визите на эту страницу (авторы и серии). Возвращает их id. */
+  function markNewBooks() {
+    const SEEN_INDEX = 'fdm2:seen-index';
+    const SEEN_MAX = 300;
+    const ids = [...new Set(pageBooks().map(book => String(book.id)))];
+    // Пустая страница не запоминается: иначе следующий нормальный визит пометит все книги как новые.
+    if (!ids.length) return [];
+    const key = 'fdm2:seen:' + locationURL.origin + locationURL.pathname + locationURL.search;
+    const stored = readStored(key, null);
+    const known = new Set(typeof stored?.ids === 'string' && stored.ids ? stored.ids.split(',') : []);
+    // Первый визит только запоминает книги, ничего не помечает.
+    const fresh = stored ? ids.filter(id => !known.has(id)) : [];
+    const freshSet = new Set(fresh);
+    if (freshSet.size) {
+      for (const link of main.querySelectorAll('a[href]')) {
+        if (link.closest('#fdm-panel')) continue;
+        const id = bookIdentity(link, location.href);
+        if (id && freshSet.has(id)) link.classList.add('fdm-new');
+      }
+      setMessage(`Новых книг с прошлого визита: ${fresh.length}`);
+    }
+    try {
+      const index = readStored(SEEN_INDEX, []).filter(k => k !== key);
+      index.push(key);
+      while (index.length > SEEN_MAX) GM_setValue(index.shift(), null);
+      GM_setValue(key, { t: Date.now(), ids: [...new Set([...known, ...ids])].join(',') });
+      GM_setValue(SEEN_INDEX, index);
+    } catch (error) { console.warn('[FDM2] Cannot save seen books:', error); }
+    return fresh;
+  }
+
   // Writes are batched: the in-memory set is the truth (isDownloaded sees
   // unflushed entries); flushHistory() persists it on a timer, pause, stop,
   // end of queue and pagehide.
@@ -428,7 +462,7 @@
   }
 
   function validStoredState(value) {
-    return value && ['2.0.0', '2.1.0', '2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.5.0', '2.5.1', '2.5.2', '2.5.3', '2.5.4', '2.5.5', '2.5.6', '2.5.7', VERSION].includes(value.version) && value.key === PAGE_KEY &&
+    return value && ['2.0.0', '2.1.0', '2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.5.0', '2.5.1', '2.5.2', '2.5.3', '2.5.4', '2.5.5', '2.5.6', '2.5.7', '2.5.8', VERSION].includes(value.version) && value.key === PAGE_KEY &&
       Array.isArray(value.jobs) && value.jobs.length <= MAX_BOOKS &&
       value.jobs.every(job => job && ['queued', 'active', 'done', 'failed', 'skipped'].includes(job.status) &&
         typeof job.url === 'string' && !!sameSiteURL(job.url) &&
@@ -565,10 +599,11 @@
     return { id, title: name || 'Книга ' + id, series: '', number: null, checked: true, checkboxElement: null, formats };
   }
 
-  /** Строка рейтинга: флажок, «⬇» (скачать сразу), «+ автор» и «+ серия» (раскрыть их книги под строкой). */
-  function decorateStatRows() {
-    const rows = [];
+  /** Стили кнопок и рамки описания; повторный вызов ничего не делает. */
+  function injectRowStyle() {
+    if (document.getElementById('fdm-row-style')) return;
     const style = document.createElement('style');
+    style.id = 'fdm-row-style';
     style.textContent = '.fdm-row-tools{margin-left:10px;white-space:nowrap}.fdm-row-btn{margin-left:4px;padding:0 7px;border:1px solid #cfd9d5;' +
       'border-radius:6px;background:#f5f8f6;color:#196b59;font:12px/20px sans-serif;cursor:pointer}.fdm-row-btn:hover{background:#e9f4ef}' +
       '.fdm-row-btn:disabled{color:#617370;cursor:default}.fdm-sub{margin:4px 0 8px 24px;padding:0;list-style:none}' +
@@ -577,6 +612,12 @@
       '.fdm-info p{margin:4px 0}.fdm-info-cover{float:left;max-width:140px;max-height:200px;margin:0 10px 4px 0}' +
       '.fdm-info-meta{color:#617370;font-size:12px}.fdm-reviews{margin-top:6px;border-top:1px solid #cfd9d5}.fdm-review{margin:6px 0}';
     document.head.append(style);
+  }
+
+  /** Строка рейтинга: флажок, «⬇» (скачать сразу), «+ автор» и «+ серия» (раскрыть их книги под строкой). */
+  function decorateStatRows() {
+    const rows = [];
+    injectRowStyle();
     // Строка списка — <li>, строка таблицы «Оценённых» — первая ячейка <tr>.
     for (const row of main.querySelectorAll('li, tr')) {
       const cell = row.tagName === 'TR' ? row.querySelector(':scope > td') : row;
@@ -620,6 +661,30 @@
       rows.push(row0);
     }
     return rows;
+  }
+
+  /** «+ описание» в каждой строке книги автора/серии; рамка встаёт под строкой. Своих A/INPUT/BR не добавляет. */
+  function decorateBookLines(form) {
+    const seen = new Set();
+    const links = [...form.querySelectorAll('a[href]')].filter(a => !a.closest('#fdm-panel') && bookIdentity(a, location.href));
+    for (const link of links) {
+      const id = bookIdentity(link, location.href);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      // конец строки — первый BR после ссылки, до следующей ссылки-названия
+      let br = null, last = link;
+      for (let n = link.nextSibling; n; n = n.nextSibling) {
+        if (n.nodeName === 'BR') { br = n; break; }
+        // следующая строка началась (флажок или другая ссылка-название) — BR у этой строки нет
+        if (n.nodeType === 1 && (n.nodeName === 'INPUT' || links.some(l => n.contains(l)))) break;
+        last = n;
+      }
+      const parent = link.parentNode;
+      const mark = br || last.nextSibling;
+      const btn = addInfoToggle(id, parent, br ? br.nextSibling : mark);
+      parent.insertBefore(btn, mark);
+      if (!br) btn.before(' ');
+    }
   }
 
   // В рейтинге нет ссылок на форматы, но адрес файла предсказуем: /b/<id>/<формат>.
@@ -2092,6 +2157,7 @@
       #fdm-panel.fdm-collapsed>:not(.fdm-top){display:none!important}
       #fdm-panel.fdm-collapsed .fdm-top{padding-bottom:20px}
       .fdm-done::after{content:" ✓";color:#2e8b57;font-weight:700}
+      .fdm-new::before{content:"новая ";font-size:11px;font-weight:700;color:#fff;background:#d9822b;border-radius:4px;padding:0 4px;margin-right:4px}
       #fdm-panel .fdm-brand-copy{min-width:0}
       #fdm-panel .fdm-icon{width:20px;height:20px;flex-shrink:0;display:block}
       #fdm-panel .fdm-mark{display:grid;place-items:center;background:var(--fdm-tint);color:var(--fdm-accent);
@@ -2213,8 +2279,19 @@
       collapseButton.setAttribute('aria-expanded', String(!on));
       if (save) { try { GM_setValue(COLLAPSED_KEY, on); } catch (error) { console.warn('[FDM2] Cannot save panel state:', error); } }
     }
+    // Кнопка видна только когда есть новые книги (см. render).
+    const newButton = button('', () => {
+      const fresh = new Set(runtime.newIds);
+      for (const book of pageBooks()) {
+        if (fresh.has(String(book.id)) && book.checkboxElement) book.checkboxElement.checked = true;
+      }
+      if (runtime.nativeMaster) runtime.nativeMaster.checked = runtime.bookBoxes.every(box => box.checked);
+      render();
+    });
+    newButton.classList.replace('fdm-btn', 'fdm-text-btn');
+    newButton.hidden = true;
     const topActions = element('div', 'fdm-top-actions');
-    topActions.append(miniStatus, selectionButton, collapseButton);
+    topActions.append(miniStatus, newButton, selectionButton, collapseButton);
     top.append(brand, topActions);
     panel.append(top);
     setCollapsed(!!readStored(COLLAPSED_KEY, false), false);
@@ -2370,7 +2447,7 @@
     message.setAttribute('aria-live', 'polite');
     panel.append(message);
     if (title) title.insertAdjacentElement('afterend', panel); else main.prepend(panel);
-    ui = { panel, miniStatus, collapseButton, format, naming, fallback, verify, allPages, askEach, skipDownloaded, parallel, delay, retries, idle,
+    ui = { panel, miniStatus, collapseButton, newButton, format, naming, fallback, verify, allPages, askEach, skipDownloaded, parallel, delay, retries, idle,
       selectedMode, selectionButton, start, folderButton, folderGrantButton, resetFolderButton, clearHistoryButton,
       diagnosticButton, pauseButton, resumeButton, stopButton, retryButton, exportButton,
       queue, jobTitle, stats, bar, fill, current, currentTitle, currentPercent, currentAttempt, currentBar, currentFill, catalog, cooldown, notes, message, errorBox, errorSummary, errorList, folderStatus, folderHint, redirectStatus };
@@ -2385,6 +2462,8 @@
     const bookTotal = runtime.bookBoxes.length;
     const selectedCount = runtime.bookBoxes.filter(box => box.checked).length;
     const toDownload = runtime.selectedMode === 'checked' ? selectedCount : runtime.bookCount;
+    ui.newButton.hidden = !runtime.newIds.length;
+    ui.newButton.textContent = `Отметить новые (${runtime.newIds.length})`;
     ui.selectionButton.hidden = bookTotal === 0;
     ui.selectionButton.textContent = selectedCount === bookTotal && bookTotal > 0
       ? `Снять отметки · ${selectedCount}/${bookTotal}` : `Отметить все · ${selectedCount}/${bookTotal}`;
