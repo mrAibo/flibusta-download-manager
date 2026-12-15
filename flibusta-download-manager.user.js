@@ -1,10 +1,14 @@
 // ==UserScript==
-// @name         Flibusta Download Manager 2.5.7
+// @name         Flibusta Download Manager
 // @namespace    http://tampermonkey.net/
-// @version      2.5.7
+// @version      2.5.8
 // @description  Batch books with original server filenames by default; optional readable names, remembered folder, retry and resume.
 // @author       Flibusta multidownload contributors; revised edition
 // @license      GPL-3.0-or-later
+// @homepageURL  https://github.com/mrAibo/flibusta-download-manager
+// @supportURL   https://github.com/mrAibo/flibusta-download-manager/issues
+// @updateURL    https://raw.githubusercontent.com/mrAibo/flibusta-download-manager/main/flibusta-download-manager.user.js
+// @downloadURL  https://raw.githubusercontent.com/mrAibo/flibusta-download-manager/main/flibusta-download-manager.user.js
 // @match        https://flibusta.is/*
 // @match        http://flibustaongezhld6dibs2dps6vm4nvqg2kp7vgowbu76tzopgnhazqd.onion/*
 // @match        http://zmw2cyw2vj7f6obx3msmdvdepdhnw2ctc4okza2zjxlukkdfckhq.b32.i2p/*
@@ -45,7 +49,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.5.7';
+  const VERSION = '2.5.8';
   const SETTINGS_KEY = 'fdm2:settings';
   const COLLAPSED_KEY = 'fdm2:collapsed';
   const FOLDER_DB = 'FlibustaDownloadManager';
@@ -424,7 +428,7 @@
   }
 
   function validStoredState(value) {
-    return value && ['2.0.0', '2.1.0', '2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.5.0', '2.5.1', '2.5.2', '2.5.3', '2.5.4', '2.5.5', '2.5.6', VERSION].includes(value.version) && value.key === PAGE_KEY &&
+    return value && ['2.0.0', '2.1.0', '2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.5.0', '2.5.1', '2.5.2', '2.5.3', '2.5.4', '2.5.5', '2.5.6', '2.5.7', VERSION].includes(value.version) && value.key === PAGE_KEY &&
       Array.isArray(value.jobs) && value.jobs.length <= MAX_BOOKS &&
       value.jobs.every(job => job && ['queued', 'active', 'done', 'failed', 'skipped'].includes(job.status) &&
         typeof job.url === 'string' && !!sameSiteURL(job.url) &&
@@ -1511,7 +1515,10 @@
         if (g.slice(0, 6).every(v => v === 0)) return null; // ::, ::1, IPv4-compatible
         if (lowZero && g[5] === 0xffff) return blockedIPv4(v4) ? null : endpoint; // IPv4-mapped
         if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every(v => v === 0) && blockedIPv4(v4)) return null; // NAT64
-        if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xff00) === 0xff00) return null;
+        if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return null; // NAT64 локального назначения (RFC 8215)
+        if (g[0] === 0x2002 && blockedIPv4([g[1] >> 8, g[1] & 255, g[2] >> 8, g[2] & 255])) return null; // 6to4 с внутренним IPv4
+        // ULA, link-local, устаревший site-local fec0::/10, multicast
+        if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00) return null;
       }
       if (/^\d+\.\d+\.\d+\.\d+$/.test(h) && blockedIPv4(h.split('.').map(Number))) return null;
       return endpoint;
